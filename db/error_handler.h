@@ -12,6 +12,7 @@
 #include "rocksdb/listener.h"
 #include "rocksdb/status.h"
 #include "util/autovector.h"
+#include "util/execution_thread.h"
 
 namespace ROCKSDB_NAMESPACE {
 
@@ -122,7 +123,7 @@ class ErrorHandler {
   // wait.
   InstrumentedCondVar cv_;
   bool end_recovery_;
-  std::unique_ptr<port::Thread> recovery_thread_;
+  std::unique_ptr<ExecutionThread> recovery_thread_;
 
   InstrumentedMutex* db_mutex_;
   // A flag indicating whether automatic recovery from errors is enabled. Auto

@@ -30,7 +30,8 @@ WriteThread::WriteThread(const ImmutableDBOptions& db_options)
       newest_memtable_writer_(nullptr),
       last_sequence_(0),
       write_stall_dummy_(),
-      stall_mu_(),
+      exec_(db_options.env->GetExecution()),
+      stall_mu_(exec_, nullptr),
       stall_cv_(&stall_mu_) {}
 
 uint8_t WriteThread::BlockingAwaitState(Writer* w, uint8_t goal_mask) {
@@ -39,17 +40,17 @@ uint8_t WriteThread::BlockingAwaitState(Writer* w, uint8_t goal_mask) {
   // STATE_LOCKED_WAITING state.  The waker won't try to touch the mutex
   // or the condvar unless they CAS away the STATE_LOCKED_WAITING that
   // we install below.
-  w->CreateMutex();
+  w->CreateMutex(exec_);
 
   auto state = w->state.load(std::memory_order_acquire);
   assert(state != STATE_LOCKED_WAITING);
   if ((state & goal_mask) == 0 &&
       w->state.compare_exchange_strong(state, STATE_LOCKED_WAITING)) {
     // we have permission (and an obligation) to use StateMutex
-    std::unique_lock<std::mutex> guard(w->StateMutex());
-    w->StateCV().wait(guard, [w] {
-      return w->state.load(std::memory_order_relaxed) != STATE_LOCKED_WAITING;
-    });
+    InstrumentedMutexLock guard(&w->StateMutex());
+    while (w->state.load(std::memory_order_relaxed) == STATE_LOCKED_WAITING) {
+      w->StateCV().Wait();
+    }
     state = w->state.load(std::memory_order_relaxed);
   }
   // else tricky.  Goal is met or CAS failed.  In the latter case the waker
@@ -64,6 +65,9 @@ uint8_t WriteThread::BlockingAwaitState(Writer* w, uint8_t goal_mask) {
 uint8_t WriteThread::AwaitState(Writer* w, uint8_t goal_mask,
                                 AdaptationContext* ctx) {
   uint8_t state = 0;
+
+  // A cooperative executor cannot make progress during a native spin.
+  if (exec_) return BlockingAwaitState(w, goal_mask);
 
   // 1. Busy loop using "pause" for 1 micro sec
   // 2. Else SOMETIMES busy loop using "yield" for 100 micro sec (default)
@@ -216,10 +220,10 @@ void WriteThread::SetState(Writer* w, uint8_t new_state) {
       !w->state.compare_exchange_strong(state, new_state)) {
     assert(state == STATE_LOCKED_WAITING);
 
-    std::lock_guard<std::mutex> guard(w->StateMutex());
+    InstrumentedMutexLock guard(&w->StateMutex());
     assert(w->state.load(std::memory_order_relaxed) != new_state);
     w->state.store(new_state, std::memory_order_relaxed);
-    w->StateCV().notify_one();
+    w->StateCV().Signal();
   }
 }
 
@@ -241,7 +245,7 @@ bool WriteThread::LinkOne(Writer* w, std::atomic<Writer*>* newest_writer) {
       // Since no_slowdown is false, wait here to be notified of the write
       // stall clearing
       {
-        MutexLock lock(&stall_mu_);
+        InstrumentedMutexLock lock(&stall_mu_);
         writers = newest_writer->load(std::memory_order_relaxed);
         if (writers == &write_stall_dummy_) {
           TEST_SYNC_POINT_CALLBACK("WriteThread::WriteStall::Wait", w);
@@ -357,7 +361,7 @@ void WriteThread::BeginWriteStall() {
 }
 
 void WriteThread::EndWriteStall() {
-  MutexLock lock(&stall_mu_);
+  InstrumentedMutexLock lock(&stall_mu_);
 
   // Unlink write_stall_dummy_ from the write queue. This will unblock
   // pending write threads to enqueue themselves
@@ -390,7 +394,7 @@ uint64_t WriteThread::GetBegunCountOfOutstandingStall() {
 }
 
 void WriteThread::WaitForStallEndedCount(uint64_t stall_count) {
-  MutexLock lock(&stall_mu_);
+  InstrumentedMutexLock lock(&stall_mu_);
 
   while (stall_ended_count_ < stall_count) {
     stall_cv_.Wait();
@@ -720,7 +724,7 @@ static WriteThread::AdaptationContext cpmtw_ctx(
 bool WriteThread::CompleteParallelMemTableWriter(Writer* w) {
   auto* write_group = w->write_group;
   if (!w->status.ok()) {
-    std::lock_guard<std::mutex> guard(write_group->leader->StateMutex());
+    InstrumentedMutexLock guard(&write_group->leader->StateMutex());
     write_group->status = w->status;
   }
 

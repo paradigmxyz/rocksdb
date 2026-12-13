@@ -34,6 +34,7 @@
 #include "db/version_set.h"
 #include "port/port.h"
 #include "table/table_reader.h"
+#include "util/execution_thread.h"
 #include "util/string_util.h"
 
 namespace ROCKSDB_NAMESPACE {
@@ -1729,9 +1730,12 @@ class VersionBuilder::Rep {
       }
     });
 
-    std::vector<port::Thread> threads;
+    std::vector<ExecutionThread> threads;
     for (int i = 1; i < max_threads; i++) {
-      threads.emplace_back(load_handlers_func);
+      threads.emplace_back(version_set_
+                               ? version_set_->db_options()->env->GetExecution()
+                               : nullptr,
+                           load_handlers_func);
     }
     load_handlers_func();
     for (auto& t : threads) {

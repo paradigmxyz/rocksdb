@@ -55,6 +55,7 @@
 #include "table/table_builder.h"
 #include "table/unique_id_impl.h"
 #include "test_util/sync_point.h"
+#include "util/execution_thread.h"
 #include "util/stop_watch.h"
 
 namespace ROCKSDB_NAMESPACE {
@@ -681,10 +682,11 @@ Status CompactionJob::Run() {
   compact_->compaction->GetOrInitInputTableProperties();
 
   // Launch a thread for each of subcompactions 1...num_threads-1
-  std::vector<port::Thread> thread_pool;
+  std::vector<ExecutionThread> thread_pool;
   thread_pool.reserve(num_threads - 1);
   for (size_t i = 1; i < compact_->sub_compact_states.size(); i++) {
-    thread_pool.emplace_back(&CompactionJob::ProcessKeyValueCompaction, this,
+    thread_pool.emplace_back(db_options_.env->GetExecution(),
+                             &CompactionJob::ProcessKeyValueCompaction, this,
                              &compact_->sub_compact_states[i]);
   }
 
@@ -823,7 +825,8 @@ Status CompactionJob::Run() {
     };
     for (size_t i = 1; i < compact_->sub_compact_states.size(); i++) {
       thread_pool.emplace_back(
-          verify_table, std::ref(compact_->sub_compact_states[i].status));
+          db_options_.env->GetExecution(), verify_table,
+          std::ref(compact_->sub_compact_states[i].status));
     }
     verify_table(compact_->sub_compact_states[0].status);
     for (auto& thread : thread_pool) {

@@ -1313,13 +1313,14 @@ class DBImpl : public DB {
       RUNNING,
     };
 
-    WBMStallInterface() : state_cv_(&state_mutex_) {
-      MutexLock lock(&state_mutex_);
+    explicit WBMStallInterface(const rocksdb_execution_t* exec)
+        : state_mutex_(exec, nullptr), state_cv_(&state_mutex_) {
+      InstrumentedMutexLock lock(&state_mutex_);
       state_ = State::RUNNING;
     }
 
     void SetState(State state) {
-      MutexLock lock(&state_mutex_);
+      InstrumentedMutexLock lock(&state_mutex_);
       state_ = state;
     }
 
@@ -1327,7 +1328,7 @@ class DBImpl : public DB {
     // changed by WriteBufferManager. When stall is cleared, Signal() is
     // called to change the state and unblock the DB.
     void Block() override {
-      MutexLock lock(&state_mutex_);
+      InstrumentedMutexLock lock(&state_mutex_);
       while (state_ == State::BLOCKED) {
         TEST_SYNC_POINT("WBMStallInterface::BlockDB");
         state_cv_.Wait();
@@ -1338,7 +1339,7 @@ class DBImpl : public DB {
     // to State::RUNNING indicating the stall is cleared and DB can proceed.
     void Signal() override {
       {
-        MutexLock lock(&state_mutex_);
+        InstrumentedMutexLock lock(&state_mutex_);
         state_ = State::RUNNING;
       }
       state_cv_.Signal();
@@ -1347,8 +1348,8 @@ class DBImpl : public DB {
    private:
     // Conditional variable and mutex to block and
     // signal the DB during stalling process.
-    port::Mutex state_mutex_;
-    port::CondVar state_cv_;
+    InstrumentedMutex state_mutex_;
+    InstrumentedCondVar state_cv_;
     // state represting whether DB is running or blocked because of stall by
     // WriteBufferManager.
     State state_;
@@ -1380,7 +1381,7 @@ class DBImpl : public DB {
   std::unordered_map<std::string, RecoveredTransaction*>
       recovered_transactions_;
   std::unique_ptr<Tracer> tracer_;
-  InstrumentedMutex trace_mutex_;
+  InstrumentedMutex trace_mutex_{env_->GetExecution(), nullptr};
   BlockCacheTracer block_cache_tracer_;
 
   // constant false canceled flag, used when the compaction is not manual
@@ -2301,9 +2302,8 @@ class DBImpl : public DB {
       // memtable write.
       if (pending_memtable_writes_.load() != 0) {
         // XXX: suspicious wait while holding DB mutex?
-        std::unique_lock<std::mutex> guard(switch_mutex_);
-        switch_cv_.wait(guard,
-                        [&] { return pending_memtable_writes_.load() == 0; });
+        InstrumentedMutexLock guard(&switch_mutex_);
+        while (pending_memtable_writes_.load() != 0) switch_cv_.Wait();
       }
     } else {
       // (Writes are finished before the next write group starts.)
@@ -2753,10 +2753,10 @@ class DBImpl : public DB {
   // while allowing the DB mutex to be released during slow operations like
   // persisting options file or modifying global periodic task timer.
   // Always acquired *before* DB mutex when this one is applicable.
-  InstrumentedMutex options_mutex_;
+  InstrumentedMutex options_mutex_{env_->GetExecution(), nullptr};
 
   // Guards reads and writes to in-memory stats_history_.
-  InstrumentedMutex stats_history_mutex_;
+  InstrumentedMutex stats_history_mutex_{env_->GetExecution(), nullptr};
 
   // In addition to mutex_, wal_write_mutex_ protects writes to logs_ and
   // cur_wal_number_. With two_write_queues it also protects alive_wal_files_,
@@ -2764,7 +2764,7 @@ class DBImpl : public DB {
   // details.
   // Note: to avoid deadlock, if needed to acquire both wal_write_mutex_ and
   // mutex_, the order should be first mutex_ and then wal_write_mutex_.
-  InstrumentedMutex wal_write_mutex_;
+  InstrumentedMutex wal_write_mutex_{env_->GetExecution(), nullptr};
 
   // If zero, manual compactions are allowed to proceed. If non-zero, manual
   // compactions may still be running, but will quickly fail with
@@ -3056,9 +3056,9 @@ class DBImpl : public DB {
 
   // The thread that wants to switch memtable, can wait on this cv until the
   // pending writes to memtable finishes.
-  std::condition_variable switch_cv_;
-  // The mutex used by switch_cv_. mutex_ should be acquired beforehand.
-  std::mutex switch_mutex_;
+  // Acquire mutex_ before switch_mutex_.
+  InstrumentedMutex switch_mutex_{env_->GetExecution(), nullptr};
+  InstrumentedCondVar switch_cv_{&switch_mutex_};
   // Number of threads intending to write to memtable
   std::atomic<size_t> pending_memtable_writes_{0};
 
@@ -3114,8 +3114,7 @@ class DBImpl : public DB {
   std::unique_ptr<PreReleaseCallback> recoverable_state_pre_release_callback_;
 
   // Scheduler to run DumpStats(), PersistStats(), and FlushInfoLog().
-  // Currently, internally it has a global timer instance for running the tasks.
-  PeriodicTaskScheduler periodic_task_scheduler_;
+  PeriodicTaskScheduler periodic_task_scheduler_{env_};
 
   // It contains the implementations for each periodic task.
   std::map<PeriodicTaskType, const PeriodicTaskFunc> periodic_task_functions_;
@@ -3148,7 +3147,7 @@ class DBImpl : public DB {
   // save the closing status, for re-calling the close()
   Status closing_status_;
   // mutex for DB::Close()
-  InstrumentedMutex closing_mutex_;
+  InstrumentedMutex closing_mutex_{env_->GetExecution(), nullptr};
 
   // Conditional variable to coordinate installation of atomic flush results.
   // With atomic flush, each bg thread installs the result of flushing multiple

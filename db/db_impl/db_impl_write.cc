@@ -1208,8 +1208,8 @@ Status DBImpl::UnorderedWriteMemtable(const WriteOptions& write_options,
     // before notify ensures that cv is in waiting state when it is notified
     // thus not missing the update to pending_memtable_writes_ even though it is
     // not modified under the mutex.
-    std::lock_guard<std::mutex> lck(switch_mutex_);
-    switch_cv_.notify_all();
+    InstrumentedMutexLock lck(&switch_mutex_);
+    switch_cv_.SignalAll();
   }
   WriteStatusCheck(w.status);
 

@@ -143,8 +143,8 @@ class WriteThread {
     Status status;
     Status callback_status;  // status returned by callback->Callback()
 
-    aligned_storage<std::mutex>::type state_mutex_bytes;
-    aligned_storage<std::condition_variable>::type state_cv_bytes;
+    aligned_storage<InstrumentedMutex>::type state_mutex_bytes;
+    aligned_storage<InstrumentedCondVar>::type state_cv_bytes;
     Writer* link_older;  // read/write only before linking, or as leader
     Writer* link_newer;  // lazy, read/write only before linking, or as leader
 
@@ -204,8 +204,8 @@ class WriteThread {
 
     ~Writer() {
       if (made_waitable) {
-        StateMutex().~mutex();
-        StateCV().~condition_variable();
+        StateCV().~InstrumentedCondVar();
+        StateMutex().~InstrumentedMutex();
       }
       status.PermitUncheckedError();
       callback_status.PermitUncheckedError();
@@ -230,14 +230,14 @@ class WriteThread {
       }
     }
 
-    void CreateMutex() {
+    void CreateMutex(const rocksdb_execution_t* exec) {
       if (!made_waitable) {
         // Note that made_waitable is tracked separately from state
         // transitions, because we can't atomically create the mutex and
         // link into the list.
         made_waitable = true;
-        new (&state_mutex_bytes) std::mutex;
-        new (&state_cv_bytes) std::condition_variable;
+        new (&state_mutex_bytes) InstrumentedMutex(exec, nullptr);
+        new (&state_cv_bytes) InstrumentedCondVar(&StateMutex());
       }
     }
 
@@ -275,14 +275,15 @@ class WriteThread {
 
     // No other mutexes may be acquired while holding StateMutex(), it is
     // always last in the order
-    std::mutex& StateMutex() {
+    InstrumentedMutex& StateMutex() {
       assert(made_waitable);
-      return *static_cast<std::mutex*>(static_cast<void*>(&state_mutex_bytes));
+      return *static_cast<InstrumentedMutex*>(
+          static_cast<void*>(&state_mutex_bytes));
     }
 
-    std::condition_variable& StateCV() {
+    InstrumentedCondVar& StateCV() {
       assert(made_waitable);
-      return *static_cast<std::condition_variable*>(
+      return *static_cast<InstrumentedCondVar*>(
           static_cast<void*>(&state_cv_bytes));
     }
   };
@@ -448,8 +449,9 @@ class WriteThread {
   // Mutex and condvar for writers to block on a write stall. During a write
   // stall, writers with no_slowdown set to false will wait on this rather
   // on the writer queue
-  port::Mutex stall_mu_;
-  port::CondVar stall_cv_;
+  const rocksdb_execution_t* exec_;
+  InstrumentedMutex stall_mu_;
+  InstrumentedCondVar stall_cv_;
 
   // Count the number of stalls begun, so that we can check whether
   // a particular stall has cleared (even if caught in another stall).

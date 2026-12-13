@@ -7,6 +7,7 @@
 
 #include "monitoring/statistics_impl.h"
 #include "port/port.h"
+#include "rocksdb/execution.h"
 #include "rocksdb/statistics.h"
 #include "rocksdb/system_clock.h"
 #include "rocksdb/thread_status.h"
@@ -19,6 +20,13 @@ class InstrumentedCondVar;
 // for collecting stats and instrumentation.
 class InstrumentedMutex {
  public:
+  explicit InstrumentedMutex(const rocksdb_execution_t* exec,
+                             SystemClock* clock, Statistics* stats = nullptr,
+                             int code = 0, bool adaptive = false)
+      : InstrumentedMutex(stats, clock, code, adaptive) {
+    Bind(exec);
+  }
+
   explicit InstrumentedMutex(bool adaptive = false)
       : mutex_(adaptive), stats_(nullptr), clock_(nullptr), stats_code_(0) {}
 
@@ -42,15 +50,35 @@ class InstrumentedMutex {
         bg_cv_(bg_cv) {}
 #endif
 
+  // Bind once, before publishing the mutex or constructing any waiters.
+  void Bind(const rocksdb_execution_t* exec) {
+    assert(!exec_);
+    if (exec) {
+      exec_ = exec;
+      handle_ = exec->new_mutex();
+    }
+  }
+
+  ~InstrumentedMutex() {
+    if (exec_) exec_->delete_mutex(handle_);
+  }
+
   void Lock();
 
-  void Unlock() { mutex_.Unlock(); }
+  void Unlock() {
+    if (exec_) return exec_->unlock(handle_);
+    mutex_.Unlock();
+  }
 
-  void AssertHeld() const { mutex_.AssertHeld(); }
+  void AssertHeld() const {
+    if (!exec_) mutex_.AssertHeld();
+  }
 
  private:
   void LockInternal();
   friend class InstrumentedCondVar;
+  const rocksdb_execution_t* exec_ = nullptr;
+  void* handle_ = nullptr;
   port::Mutex mutex_;
   Statistics* stats_;
   SystemClock* clock_;
@@ -101,22 +129,35 @@ class InstrumentedMutexUnlock {
 class InstrumentedCondVar {
  public:
   explicit InstrumentedCondVar(InstrumentedMutex* instrumented_mutex)
-      : cond_(&(instrumented_mutex->mutex_)),
+      : mutex_(instrumented_mutex),
+        cond_(&(instrumented_mutex->mutex_)),
         stats_(instrumented_mutex->stats_),
         clock_(instrumented_mutex->clock_),
         stats_code_(instrumented_mutex->stats_code_) {}
+
+  ~InstrumentedCondVar() {
+    if (handle_) mutex_->exec_->delete_cond(handle_);
+  }
 
   void Wait();
 
   bool TimedWait(uint64_t abs_time_us);
 
-  void Signal() { cond_.Signal(); }
+  void Signal() {
+    if (mutex_->exec_) return mutex_->exec_->signal(handle_, 0);
+    cond_.Signal();
+  }
 
-  void SignalAll() { cond_.SignalAll(); }
+  void SignalAll() {
+    if (mutex_->exec_) return mutex_->exec_->signal(handle_, 1);
+    cond_.SignalAll();
+  }
 
  private:
   void WaitInternal();
   bool TimedWaitInternal(uint64_t abs_time_us);
+  InstrumentedMutex* mutex_;
+  void* handle_ = mutex_->exec_ ? mutex_->exec_->new_cond() : nullptr;
   port::CondVar cond_;
   Statistics* stats_;
   SystemClock* clock_;

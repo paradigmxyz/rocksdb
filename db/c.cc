@@ -14,6 +14,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "env/execution_env.h"
 #include "port/port.h"
 #include "rocksdb/advanced_cache.h"
 #include "rocksdb/compaction_filter.h"
@@ -5764,6 +5765,10 @@ rocksdb_dbpath_t* rocksdb_dbpath_create(const char* path,
 }
 
 void rocksdb_dbpath_destroy(rocksdb_dbpath_t* dbpath) { delete dbpath; }
+
+rocksdb_env_t* rocksdb_create_execution_env(const rocksdb_execution_t* exec) {
+  return new rocksdb_env_t{new ROCKSDB_NAMESPACE::ExecutionEnv(exec), false};
+}
 
 rocksdb_env_t* rocksdb_create_default_env() {
   rocksdb_env_t* result = new rocksdb_env_t;

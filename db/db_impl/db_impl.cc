@@ -182,8 +182,8 @@ DBImpl::DBImpl(const DBOptions& options, const std::string& dbname,
       mutex_(stats_, immutable_db_options_.clock, DB_MUTEX_WAIT_MICROS, &bg_cv_,
              immutable_db_options_.use_adaptive_mutex),
 #else   // COERCE_CONTEXT_SWITCH
-      mutex_(stats_, immutable_db_options_.clock, DB_MUTEX_WAIT_MICROS,
-             immutable_db_options_.use_adaptive_mutex),
+      mutex_(env_->GetExecution(), immutable_db_options_.clock, stats_,
+             DB_MUTEX_WAIT_MICROS, immutable_db_options_.use_adaptive_mutex),
 #endif  // COERCE_CONTEXT_SWITCH
       error_handler_(this, immutable_db_options_, &mutex_),
       event_logger_(immutable_db_options_.info_log.get()),
@@ -274,7 +274,8 @@ DBImpl::DBImpl(const DBOptions& options, const std::string& dbname,
   max_total_wal_size_.store(mutable_db_options_.max_total_wal_size,
                             std::memory_order_relaxed);
   if (write_buffer_manager_) {
-    wbm_stall_.reset(new WBMStallInterface());
+    write_buffer_manager_->BindExecution(env_->GetExecution());
+    wbm_stall_.reset(new WBMStallInterface(env_->GetExecution()));
   }
 }
 

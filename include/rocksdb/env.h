@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "rocksdb/customizable.h"
+#include "rocksdb/execution.h"
 #include "rocksdb/functor_wrapper.h"
 #include "rocksdb/port_defs.h"
 #include "rocksdb/status.h"
@@ -681,6 +682,9 @@ class Env : public Customizable {
   // Get the SystemClock implementation this Env was constructed with. It
   // could be a fully implemented one, or a wrapper class around the Env
   const std::shared_ptr<SystemClock>& GetSystemClock() const;
+
+  // Null selects the native synchronization and timer implementation.
+  virtual const rocksdb_execution_t* GetExecution() const { return nullptr; }
 
   // If you're adding methods here, remember to add them to EnvWrapper too.
 
@@ -1649,6 +1653,9 @@ class EnvWrapper : public Env {
     return target_.env->GetThreadStatusUpdater();
   }
 
+  const rocksdb_execution_t* GetExecution() const override {
+    return target_.env->GetExecution();
+  }
   uint64_t GetThreadID() const override { return target_.env->GetThreadID(); }
 
   std::string GenerateUniqueId() override {

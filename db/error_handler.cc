@@ -689,7 +689,7 @@ void ErrorHandler::StartRecoverFromRetryableBGIOError(
 
   if (recovery_thread_) {
     // Ensure only one thread can execute the join().
-    std::unique_ptr<port::Thread> old_recovery_thread(
+    std::unique_ptr<ExecutionThread> old_recovery_thread(
         std::move(recovery_thread_));
     // In this case, if recovery_in_prog_ is false, current thread should
     // wait the previous recover thread to finish and create a new thread
@@ -704,7 +704,8 @@ void ErrorHandler::StartRecoverFromRetryableBGIOError(
   }
 
   recovery_thread_.reset(
-      new port::Thread(&ErrorHandler::RecoverFromRetryableBGIOError, this));
+      new ExecutionThread(db_options_.env->GetExecution(),
+                          &ErrorHandler::RecoverFromRetryableBGIOError, this));
 }
 
 // Automatic recover from Retryable BG IO error. Must be called after db
@@ -817,7 +818,7 @@ void ErrorHandler::EndAutoRecovery() {
   }
   if (recovery_thread_) {
     // Ensure only one thread can execute the join().
-    std::unique_ptr<port::Thread> old_recovery_thread(
+    std::unique_ptr<ExecutionThread> old_recovery_thread(
         std::move(recovery_thread_));
     db_mutex_->Unlock();
     cv_.SignalAll();

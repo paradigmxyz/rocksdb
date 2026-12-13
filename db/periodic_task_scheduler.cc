@@ -19,7 +19,7 @@ namespace ROCKSDB_NAMESPACE {
 // Note: It's not efficient to have a static global mutex, for
 // PeriodicTaskScheduler it should be okay, as the operations are called
 // infrequently.
-static port::Mutex timer_mutex;
+static InstrumentedMutex timer_mutex;
 
 static const std::map<PeriodicTaskType, uint64_t> kDefaultPeriodSeconds = {
     {PeriodicTaskType::kDumpStats, kInvalidPeriodSec},
@@ -48,7 +48,7 @@ Status PeriodicTaskScheduler::Register(PeriodicTaskType task_type,
                                        const PeriodicTaskFunc& fn,
                                        uint64_t repeat_period_seconds,
                                        bool run_immediately) {
-  MutexLock l(&timer_mutex);
+  InstrumentedMutexLock l(local_timer_ ? &local_mutex_ : &timer_mutex);
   static std::atomic<uint64_t> initial_delay(0);
 
   if (repeat_period_seconds == kInvalidPeriodSec) {
@@ -67,11 +67,13 @@ Status PeriodicTaskScheduler::Register(PeriodicTaskType task_type,
 
   timer_->Start();
   // put task type name as prefix, for easy debug
-  std::string unique_id =
-      kPeriodicTaskTypeNames.at(task_type) + std::to_string(id_++);
+  std::string unique_id = kPeriodicTaskTypeNames.at(task_type) +
+                          std::to_string(local_timer_ ? local_id_++ : id_++);
 
   uint64_t initial_delay_micros =
-      (initial_delay.fetch_add(1) % repeat_period_seconds) * kMicrosInSecond;
+      ((local_timer_ ? local_id_ - 1 : initial_delay.fetch_add(1)) %
+       repeat_period_seconds) *
+      kMicrosInSecond;
   if (!run_immediately) {
     initial_delay_micros += repeat_period_seconds * kMicrosInSecond;
   }
@@ -89,7 +91,7 @@ Status PeriodicTaskScheduler::Register(PeriodicTaskType task_type,
 }
 
 Status PeriodicTaskScheduler::Unregister(PeriodicTaskType task_type) {
-  MutexLock l(&timer_mutex);
+  InstrumentedMutexLock l(local_timer_ ? &local_mutex_ : &timer_mutex);
   auto it = tasks_map_.find(task_type);
   if (it != tasks_map_.end()) {
     timer_->Cancel(it->second.name);
@@ -110,7 +112,7 @@ Timer* PeriodicTaskScheduler::Default() {
 void PeriodicTaskScheduler::TEST_OverrideTimer(SystemClock* clock) {
   static Timer test_timer(clock);
   test_timer.TEST_OverrideTimer(clock);
-  MutexLock l(&timer_mutex);
+  InstrumentedMutexLock l(local_timer_ ? &local_mutex_ : &timer_mutex);
   timer_ = &test_timer;
 }
 #endif  // NDEBUG

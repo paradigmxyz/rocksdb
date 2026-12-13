@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include "rocksdb/env.h"
 #include "util/timer.h"
 
 namespace ROCKSDB_NAMESPACE {
@@ -30,12 +31,19 @@ enum class PeriodicTaskType : uint8_t {
 // FlushInfoLog(), etc. Each type of the task can only have one instance,
 // re-register the same task type would only update the repeat period.
 //
-// Internally, it uses a global single threaded timer object to run the periodic
-// task functions. Timer thread will always be started since the info log
+// Native DBs share a timer; custom executors own a timer per DB so clocks and
+// synchronization never cross executors. The timer starts since info log
 // flushing cannot be disabled.
 class PeriodicTaskScheduler {
  public:
-  explicit PeriodicTaskScheduler() = default;
+  explicit PeriodicTaskScheduler(Env* env = nullptr) {
+    if (env && env->GetExecution()) {
+      local_mutex_.Bind(env->GetExecution());
+      local_timer_.reset(
+          new Timer(env->GetSystemClock().get(), env->GetExecution()));
+      timer_ = local_timer_.get();
+    }
+  }
 
   PeriodicTaskScheduler(const PeriodicTaskScheduler&) = delete;
   PeriodicTaskScheduler(PeriodicTaskScheduler&&) = delete;
@@ -98,8 +106,10 @@ class PeriodicTaskScheduler {
   // Internal tasks map
   std::map<PeriodicTaskType, TaskInfo> tasks_map_;
 
-  // Global timer pointer, which doesn't support synchronous add/cancel tasks
-  // so having a global `timer_mutex` for add/cancel task.
+  // Only the shared default timer uses the global timer_mutex.
+  InstrumentedMutex local_mutex_;
+  std::unique_ptr<Timer> local_timer_;
+  uint64_t local_id_ = 0;
   Timer* timer_ = Default();
 
   // Global task id, protected by the global `timer_mutex`

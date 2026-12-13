@@ -16,6 +16,7 @@
 #include "monitoring/instrumented_mutex.h"
 #include "rocksdb/system_clock.h"
 #include "test_util/sync_point.h"
+#include "util/execution_thread.h"
 #include "util/mutexlock.h"
 
 namespace ROCKSDB_NAMESPACE {
@@ -38,9 +39,10 @@ namespace ROCKSDB_NAMESPACE {
 // A map from a function name to the function keeps track of all the functions.
 class Timer {
  public:
-  explicit Timer(SystemClock* clock)
-      : clock_(clock),
-        mutex_(clock),
+  explicit Timer(SystemClock* clock, const rocksdb_execution_t* exec = nullptr)
+      : exec_(exec),
+        clock_(clock),
+        mutex_(exec, clock),
         cond_var_(&mutex_),
         running_(false),
         executing_task_(false) {}
@@ -118,7 +120,7 @@ class Timer {
     }
 
     running_ = true;
-    thread_ = std::make_unique<port::Thread>(&Timer::Run, this);
+    thread_ = std::make_unique<ExecutionThread>(exec_, &Timer::Run, this);
     return true;
   }
 
@@ -320,12 +322,13 @@ class Timer {
     }
   };
 
+  const rocksdb_execution_t* exec_;
   SystemClock* clock_;
   // This mutex controls both the heap_ and the map_. It needs to be held for
   // making any changes in them.
   mutable InstrumentedMutex mutex_;
   InstrumentedCondVar cond_var_;
-  std::unique_ptr<port::Thread> thread_;
+  std::unique_ptr<ExecutionThread> thread_;
   bool running_;
   bool executing_task_;
 

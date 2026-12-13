@@ -7,9 +7,12 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <vector>
 
+#include "monitoring/instrumented_mutex.h"
 #include "rocksdb/db.h"
 #include "rocksdb/options.h"
 #include "rocksdb/utilities/optimistic_transaction_db.h"
@@ -21,6 +24,18 @@ namespace ROCKSDB_NAMESPACE {
 class OccLockBucketsImplBase : public OccLockBuckets {
  public:
   virtual port::Mutex& GetLockBucket(const Slice& key, uint64_t seed) = 0;
+
+  // Preserve stripe identity and ordering without eagerly allocating an
+  // executor handle for every one of the default million stripes.
+  InstrumentedMutex* ExecutionLock(port::Mutex* stripe,
+                                   const rocksdb_execution_t* exec) {
+    std::lock_guard<std::mutex> lock(mu_);
+    return &locks_.try_emplace(stripe, exec, nullptr).first->second;
+  }
+
+ private:
+  std::mutex mu_;
+  std::map<port::Mutex*, InstrumentedMutex> locks_;
 };
 
 template <bool cache_aligned>
@@ -86,6 +101,11 @@ class OptimisticTransactionDBImpl : public OptimisticTransactionDB {
       return Status::NotSupported();
     }
     return OptimisticTransactionDB::Write(write_opts, batch);
+  }
+
+  InstrumentedMutex* ExecutionLock(port::Mutex* stripe,
+                                   const rocksdb_execution_t* exec) {
+    return bucketed_locks_->ExecutionLock(stripe, exec);
   }
 
   OccValidationPolicy GetValidatePolicy() const { return validate_policy_; }

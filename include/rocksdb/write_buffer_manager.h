@@ -19,9 +19,11 @@
 #include <mutex>
 
 #include "rocksdb/cache.h"
+#include "rocksdb/execution.h"
 
 namespace ROCKSDB_NAMESPACE {
 class CacheReservationManager;
+class InstrumentedMutex;
 
 // Interface to block and signal DB instances, intended for RocksDB
 // internal use only. Each DB instance contains ptr to StallInterface.
@@ -170,8 +172,11 @@ class WriteBufferManager final {
   std::mutex cache_res_mgr_mu_;
 
   std::list<StallInterface*> queue_;
+  friend class DBImpl;
+  void BindExecution(const rocksdb_execution_t* exec);
+  std::once_flag bind_;
   // Protects the queue_ and stall_active_.
-  std::mutex mu_;
+  std::unique_ptr<InstrumentedMutex> mu_;
   std::atomic<bool> allow_stall_;
   // Value should only be changed by BeginWriteStall() and MaybeEndWriteStall()
   // while holding mu_, but it can be read without a lock.

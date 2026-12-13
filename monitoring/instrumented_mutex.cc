@@ -52,6 +52,7 @@ void InstrumentedMutex::LockInternal() {
     }
   }
 #endif
+  if (exec_) return exec_->lock(handle_);
   mutex_.Lock();
 }
 
@@ -66,6 +67,10 @@ void InstrumentedCondVar::WaitInternal() {
 #ifndef NDEBUG
   ThreadStatusUtil::TEST_StateDelay(ThreadStatus::STATE_MUTEX_WAIT);
 #endif
+  if (mutex_->exec_) {
+    mutex_->exec_->wait(handle_, mutex_->handle_, UINT64_MAX);
+    return;
+  }
   cond_.Wait();
 }
 
@@ -84,6 +89,9 @@ bool InstrumentedCondVar::TimedWaitInternal(uint64_t abs_time_us) {
   TEST_SYNC_POINT_CALLBACK("InstrumentedCondVar::TimedWaitInternal",
                            &abs_time_us);
 
+  if (mutex_->exec_) {
+    return mutex_->exec_->wait(handle_, mutex_->handle_, abs_time_us) != 0;
+  }
   return cond_.TimedWait(abs_time_us);
 }
 

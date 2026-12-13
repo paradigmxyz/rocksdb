@@ -26,6 +26,7 @@ WriteBufferManager::WriteBufferManager(size_t _buffer_size,
       memory_used_(0),
       memory_active_(0),
       cache_res_mgr_(nullptr),
+      mu_(new InstrumentedMutex()),
       allow_stall_(allow_stall),
       stall_active_(false) {
   if (cache) {
@@ -38,9 +39,15 @@ WriteBufferManager::WriteBufferManager(size_t _buffer_size,
   }
 }
 
+// All databases sharing this manager must use the same execution context.
+// Signalling a stalled writer can itself suspend while holding the queue lock.
+void WriteBufferManager::BindExecution(const rocksdb_execution_t* exec) {
+  std::call_once(bind_, [&] { mu_->Bind(exec); });
+}
+
 WriteBufferManager::~WriteBufferManager() {
 #ifndef NDEBUG
-  std::unique_lock<std::mutex> lock(mu_);
+  InstrumentedMutexLock lock(mu_.get());
   assert(queue_.empty());
 #endif
 }
@@ -122,7 +129,7 @@ void WriteBufferManager::BeginWriteStall(StallInterface* wbm_stall) {
   std::list<StallInterface*> new_node = {wbm_stall};
 
   {
-    std::unique_lock<std::mutex> lock(mu_);
+    InstrumentedMutexLock lock(mu_.get());
     // Verify if the stall conditions are stil active.
     if (ShouldStall()) {
       stall_active_.store(true, std::memory_order_relaxed);
@@ -148,7 +155,7 @@ void WriteBufferManager::MaybeEndWriteStall() {
   // Perform all deallocations outside of the lock.
   std::list<StallInterface*> cleanup;
 
-  std::unique_lock<std::mutex> lock(mu_);
+  InstrumentedMutexLock lock(mu_.get());
   if (!stall_active_.load(std::memory_order_relaxed)) {
     return;  // Nothing to do.
   }
@@ -170,7 +177,7 @@ void WriteBufferManager::RemoveDBFromQueue(StallInterface* wbm_stall) {
   std::list<StallInterface*> cleanup;
 
   if (enabled() && allow_stall_.load(std::memory_order_relaxed)) {
-    std::unique_lock<std::mutex> lock(mu_);
+    InstrumentedMutexLock lock(mu_.get());
     for (auto it = queue_.begin(); it != queue_.end();) {
       auto next = std::next(it);
       if (*it == wbm_stall) {

@@ -96,6 +96,7 @@ Status OptimisticTransaction::CommitWithParallelValidate() {
   assert(txn_db_impl);
   DBImpl* db_impl = static_cast_with_check<DBImpl>(db_->GetRootDB());
   assert(db_impl);
+  const auto* exec = db_impl->GetEnv()->GetExecution();
   std::set<port::Mutex*> lk_ptrs;
   std::unique_ptr<LockTracker::ColumnFamilyIterator> cf_it(
       tracked_locks_->GetColumnFamilyIterator());
@@ -105,7 +106,7 @@ Status OptimisticTransaction::CommitWithParallelValidate() {
 
     // To avoid the same key(s) contending across CFs or DBs, seed the
     // hash independently.
-    uint64_t seed = reinterpret_cast<uintptr_t>(db_impl) +
+    uint64_t seed = (exec ? 0 : reinterpret_cast<uintptr_t>(db_impl)) +
                     uint64_t{0xb83c07fbc6ced699} /*random prime*/ * cf;
 
     std::unique_ptr<LockTracker::KeyIterator> key_it(
@@ -125,11 +126,19 @@ Status OptimisticTransaction::CommitWithParallelValidate() {
   for (auto v : lk_ptrs) {
     // WART: if an exception is thrown during a Lock(), previously locked will
     // not be Unlock()ed. But a vector of MutexLock is likely inefficient.
-    v->Lock();
+    if (exec) {
+      txn_db_impl->ExecutionLock(v, exec)->Lock();
+    } else {
+      v->Lock();
+    }
   }
   Defer unlocks([&]() {
     for (auto v : lk_ptrs) {
-      v->Unlock();
+      if (exec) {
+        txn_db_impl->ExecutionLock(v, exec)->Unlock();
+      } else {
+        v->Unlock();
+      }
     }
   });
 
